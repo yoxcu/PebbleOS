@@ -23,6 +23,7 @@
 #include "stubs_print.h"
 #include "stubs_prompt.h"
 #include "stubs_rand_ptr.h"
+#include "stubs_ppogatt_link.h"
 #include "stubs_rtc.h"
 #include "stubs_serial.h"
 
@@ -472,21 +473,45 @@ void test_ppogatt__cleanup_client_when_meta_read_fails(void) {
 void test_ppogatt__cleanup_client_when_meta_read_gets_error_response(void) {
   fake_gatt_client_op_set_read_return_value(BTErrnoOK);
   prv_notify_services_discovered(1);
-  ppogatt_handle_read_or_notification(s_characteristics[0][PPoGATTCharacteristicMeta],
-                                      NULL, 0,
-                                      BLEGATTErrorInvalidHandle);
+
+  // The meta read is retried PPOGATT_META_READ_RETRY_COUNT_MAX times (re-issued from a timer
+  // callback). The client survives each error and is only cleaned up once retries are exhausted.
+  for (int attempt = 0; attempt < PPOGATT_META_READ_RETRY_COUNT_MAX; ++attempt) {
+    if (attempt > 0) {
+      stub_new_timer_invoke(1);  // fire the retry timer to re-issue the meta read
+    }
+    ppogatt_handle_read_or_notification(s_characteristics[0][PPoGATTCharacteristicMeta],
+                                        NULL, 0,
+                                        BLEGATTErrorInvalidHandle);
+    if (attempt < PPOGATT_META_READ_RETRY_COUNT_MAX - 1) {
+      cl_assert_equal_i(ppogatt_client_count(), 1);  // still retrying
+    }
+  }
+
   cl_assert_equal_i(ppogatt_client_count(), 0);
 }
 
 void test_ppogatt__cleanup_client_when_data_subscription_cccd_write_failed(void) {
+  fake_gatt_client_op_set_read_return_value(BTErrnoOK);
   fake_gatt_client_subscriptions_set_subscribe_return_value(BTErrnoInvalidParameter);
 
   prv_notify_services_discovered(1);
 
-  ppogatt_handle_read_or_notification(s_characteristics[0][PPoGATTCharacteristicMeta],
-                                      (const uint8_t *) &s_meta_v0_system,
-                                      sizeof(s_meta_v0_system),
-                                      BLEGATTErrorSuccess);
+  // A failing data-subscription CCCD write is treated as a retriable meta error: the meta read is
+  // re-issued PPOGATT_META_READ_RETRY_COUNT_MAX times before the client is cleaned up.
+  for (int attempt = 0; attempt < PPOGATT_META_READ_RETRY_COUNT_MAX; ++attempt) {
+    if (attempt > 0) {
+      stub_new_timer_invoke(1);  // fire the retry timer to re-issue the meta read
+    }
+    ppogatt_handle_read_or_notification(s_characteristics[0][PPoGATTCharacteristicMeta],
+                                        (const uint8_t *) &s_meta_v0_system,
+                                        sizeof(s_meta_v0_system),
+                                        BLEGATTErrorSuccess);
+    if (attempt < PPOGATT_META_READ_RETRY_COUNT_MAX - 1) {
+      cl_assert_equal_i(ppogatt_client_count(), 1);  // still retrying
+    }
+  }
+
   cl_assert_equal_i(ppogatt_client_count(), 0);
   cl_assert_equal_b(ppogatt_has_client_for_uuid(&s_meta_v0_system.app_uuid), false);
 }

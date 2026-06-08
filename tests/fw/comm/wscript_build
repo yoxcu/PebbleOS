@@ -171,7 +171,6 @@ for ppogatt_version in [ 0, 1]:
                        "third_party/tinymt/TinyMT/tinymt/tinymt32.c "
                        "tests/fakes/fake_gatt_client_operations.c " \
                        "tests/fakes/fake_gatt_client_subscriptions.c " \
-                       "tests/fakes/fake_rtc.c " \
                        "tests/fakes/fake_session.c",
          defines=["USE_PPOGATT_VERSION=%d" % ppogatt_version],
          test_name='test_ppogatt_v%d' % ppogatt_version,

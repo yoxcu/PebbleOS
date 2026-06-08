@@ -296,7 +296,6 @@ bld.env.BROKEN_TESTS = [
     'test_ancs_util.c',
     'test_ancs.c',
     'test_kernel_le_client.c',
-    'test_ppogatt.c',
     'test_graphics_circle.c',
     'test_action_menu_window.c',
     'test_activity_insights.c',
