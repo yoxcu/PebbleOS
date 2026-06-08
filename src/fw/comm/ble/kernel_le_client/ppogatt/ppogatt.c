@@ -656,11 +656,20 @@ static void prv_handle_ack(PPoGATTClient *client, uint32_t sn) {
 
     prv_send_next_packets(client);
   } else if (sn == prv_prev_sn(client->out.next_expected_ack_sn)) {
-    // Data we had sent got dropped causing the other side to re-ACK the last data it had received.
-    // Don't roll back directly to avoid creating an Sorcerer's Apprentice bug
-    // https://en.wikipedia.org/wiki/Sorcerer%27s_Apprentice_Syndrome
-    // We'll rely on the ACK timeout for the next data packet to fire and roll back.
-    PBL_LOG_WRN("Received retransmitted Ack for sn:%"PRIu32". Ignoring it.", sn);
+    // Duplicate ACK: the host re-ACKed the last packet it received, signalling a gap.
+    // Two cases:
+    //   A) No retransmit in flight (timeouts_counter == 0): genuine packet drop.
+    //      Fast retransmit immediately rather than waiting for the ACK timeout.
+    //   B) Retransmit already in flight (timeouts_counter > 0): the dup ACK was caused
+    //      by the watch's own retransmit delivering an already-received packet out-of-
+    //      sequence. Ignore to avoid Sorcerer's Apprentice Syndrome.
+    if (client->out.timeouts_counter == 0) {
+      PBL_LOG_WRN("Dup ACK sn:%"PRIu32"; fast retransmit from %u",
+                  sn, client->out.next_expected_ack_sn);
+      prv_roll_back(client, client->out.next_expected_ack_sn);
+    } else {
+      PBL_LOG_WRN("Dup ACK sn:%"PRIu32" during retransmit; ignoring.", sn);
+    }
   } else {
     PBL_LOG_ERR("Ack'd packet out of range %"PRIu32", [%u-%u].",
             sn, client->out.next_expected_ack_sn, client->out.next_data_sn);

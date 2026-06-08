@@ -577,7 +577,10 @@ void test_ppogatt__start_reset_upon_out_of_range_ack(void) {
   prv_assert_sent_reset_request(s_characteristics[0][PPoGATTCharacteristicData]);
 }
 
-void test_ppogatt__ignore_retransmitted_ack(void) {
+void test_ppogatt__fast_retransmit_on_duplicate_ack(void) {
+  // Case A (genuine packet drop): the watch is in normal data flow (no retransmit in progress,
+  // timeouts_counter == 0). The host received a later packet out-of-sequence and re-ACKs the last
+  // good one. A duplicate ACK here is an unambiguous NACK; we fast-retransmit immediately.
   test_ppogatt__open_session_when_found_pebble_app();
 
   Transport *transport = ppogatt_client_for_uuid(&s_meta_v0_system.app_uuid);
@@ -592,15 +595,61 @@ void test_ppogatt__ignore_retransmitted_ack(void) {
                          s_short_data_fragment, sizeof(s_short_data_fragment));
   }
 
-  // Receive ACK for first data packet with sn=0:
+  // Genuine ACK for sn=0 (advances the window, clears payload_sizes[0], timeouts_counter stays 0).
   prv_receive_ack(s_characteristics[0][PPoGATTCharacteristicData], 0);
 
-  // Pretend data packets with sn=1 got lost in the ether, but data sn=2 was received...
-
-  // Receive a retransmit for the ACK sn=0, to indicate data was missing.
+  // sn=1 dropped, host received sn=2 out-of-sequence and re-ACKs sn=0: a duplicate ACK that lands
+  // in the duplicate branch (payload_sizes[0] is now cleared) with no retransmit in progress.
   prv_receive_ack(s_characteristics[0][PPoGATTCharacteristicData], 0);
 
-  // The retransmitted ACK should be ignored.
+  // Fast retransmit: the whole in-flight window (sn=1 and sn=2) is re-sent immediately, without
+  // waiting for the ACK timeout.
+  fake_comm_session_process_send_next();
+  prv_assert_sent_data(s_characteristics[0][PPoGATTCharacteristicData], 1 /* sn */,
+                       s_short_data_fragment, sizeof(s_short_data_fragment));
+  prv_assert_sent_data(s_characteristics[0][PPoGATTCharacteristicData], 2 /* sn */,
+                       s_short_data_fragment, sizeof(s_short_data_fragment));
+  fake_gatt_client_op_assert_no_write();
+
+  // Session shouldn't get closed:
+  cl_assert_equal_i(fake_comm_session_close_call_count(), 0);
+}
+
+void test_ppogatt__ignore_duplicate_ack_during_retransmit(void) {
+  // Case B (Sorcerer's Apprentice Syndrome): a duplicate ACK caused by the watch's own timeout
+  // retransmit delivering an already-received packet out-of-sequence. A retransmit is in progress
+  // (timeouts_counter > 0), so the duplicate ACK must be ignored to avoid a retransmit loop.
+  test_ppogatt__open_session_when_found_pebble_app();
+
+  Transport *transport = ppogatt_client_for_uuid(&s_meta_v0_system.app_uuid);
+  for (uint8_t sn = 0; sn < 2; ++sn) {
+    const bool success =
+        fake_comm_session_send_buffer_write_raw_by_transport(transport,
+                                                             s_short_data_fragment,
+                                                             sizeof(s_short_data_fragment));
+    cl_assert_equal_b(success, true);
+    ppogatt_send_next(transport);
+    prv_assert_sent_data(s_characteristics[0][PPoGATTCharacteristicData], sn,
+                         s_short_data_fragment, sizeof(s_short_data_fragment));
+  }
+
+  // Genuine ACK for sn=0: window advances to sn=1, payload_sizes[0] is cleared, timeouts_counter
+  // stays 0. Only sn=1 remains in flight.
+  prv_receive_ack(s_characteristics[0][PPoGATTCharacteristicData], 0);
+
+  // sn=1's ACK is delayed: the timeout fires and rolls back, retransmitting sn=1
+  // (timeouts_counter becomes 1).
+  for (int i = 0; i < PPOGATT_TIMEOUT_TICKS; ++i) {
+    regular_timer_fire_seconds(PPOGATT_TIMEOUT_TICK_INTERVAL_SECS);
+  }
+  fake_comm_session_process_send_next();
+  prv_assert_sent_data(s_characteristics[0][PPoGATTCharacteristicData], 1 /* sn */,
+                       s_short_data_fragment, sizeof(s_short_data_fragment));
+
+  // The host already had sn=1; the retransmit arrives out-of-sequence so it re-ACKs sn=0. This
+  // duplicate ACK lands in the duplicate branch (payload_sizes[0] cleared) WHILE a retransmit is in
+  // progress (timeouts_counter == 1). It must be ignored — retransmitting here would be SAS.
+  prv_receive_ack(s_characteristics[0][PPoGATTCharacteristicData], 0);
   fake_gatt_client_op_assert_no_write();
 
   // Session shouldn't get closed:
